@@ -25,12 +25,6 @@ defmodule OffBroadwayPostgres.Strategy do
   @callback after_execute(state :: map(), records :: list()) :: map()
 
   @doc """
-  Handle PostgreSQL notifications (for notification strategy).
-  """
-  @callback handle_notification(state :: map(), channel :: String.t(), payload :: String.t()) ::
-              {state :: map(), messages :: list()}
-
-  @doc """
   Clean up resources on termination.
   """
   @callback terminate(state :: map()) :: :ok

@@ -10,7 +10,6 @@ defmodule OffBroadwayPostgres.Producer do
 
   - `OffBroadwayPostgres.TimestampStrategy` - Fetch records based on a timestamp column
   - `OffBroadwayPostgres.SequentialIdStrategy` - Fetch records based on an auto-incrementing ID
-  - `OffBroadwayPostgres.NotificationStrategy` - Use PostgreSQL LISTEN/NOTIFY for real-time updates
 
   ## Options
 
@@ -20,13 +19,11 @@ defmodule OffBroadwayPostgres.Producer do
   - `:strategy` - Required unless `:strategy_module` is provided. One of:
       - `:timestamp` - Track records by timestamp column
       - `:sequential_id` - Track records by auto-incrementing ID
-      - `:notification` - Use LISTEN/NOTIFY for real-time updates
   - `:strategy_module` - Optional. A custom module that implements
     `OffBroadwayPostgres.Strategy`.
   - `:strategy_opts` - Optional. Options specific to the chosen strategy:
       - For `:timestamp`: `:column` (required), `:initial_value` (optional)
       - For `:sequential_id`: `:column` (required), `:initial_value` (optional)
-      - For `:notification`: `:channel` (required)
   - `:batch_size` - Optional. Number of records to fetch per query (default: 100).
   - `:poll_interval` - Optional. Milliseconds between polls (default: 1000).
 
@@ -111,12 +108,11 @@ defmodule OffBroadwayPostgres.Producer do
   use GenStage
   require Logger
 
-  alias OffBroadwayPostgres.{TimestampStrategy, SequentialIdStrategy, NotificationStrategy}
+  alias OffBroadwayPostgres.{TimestampStrategy, SequentialIdStrategy}
 
   @strategies %{
     timestamp: TimestampStrategy,
-    sequential_id: SequentialIdStrategy,
-    notification: NotificationStrategy
+    sequential_id: SequentialIdStrategy
   }
 
   @default_batch_size 100
@@ -171,7 +167,7 @@ defmodule OffBroadwayPostgres.Producer do
         state
       end
 
-    # Start polling timer if not using notification strategy
+    # Start polling timer
     state = maybe_start_timer(state)
 
     {:producer, state}
@@ -204,20 +200,6 @@ defmodule OffBroadwayPostgres.Producer do
 
     # Restart timer
     state = maybe_start_timer(state)
-
-    {:noreply, messages, state}
-  end
-
-  # Handle PostgreSQL notifications
-  def handle_info({:notification, _pid, _ref, channel, payload}, state) do
-    mod = state.strategy_module
-
-    {state, messages} =
-      if function_exported?(mod, :handle_notification, 3) do
-        mod.handle_notification(state, channel, payload)
-      else
-        {state, []}
-      end
 
     {:noreply, messages, state}
   end
@@ -272,13 +254,8 @@ defmodule OffBroadwayPostgres.Producer do
   end
 
   defp maybe_start_timer(state) do
-    # Don't use timer for notification strategy
-    if state.strategy_module == NotificationStrategy do
-      state
-    else
-      timer = Process.send_after(self(), :poll, state.poll_interval)
-      %{state | timer: timer}
-    end
+    timer = Process.send_after(self(), :poll, state.poll_interval)
+    %{state | timer: timer}
   end
 
   defp fetch_messages(state) do

@@ -2,7 +2,7 @@
 
 A PostgreSQL connector for [Broadway](https://github.com/dashbitco/broadway).
 
-> **Status:** early development. The API is not stable yet.
+> **Status:** early development. Hobby project. The API is not stable yet.
 
 ## Why
 
