@@ -5,6 +5,7 @@ defmodule OffBroadwayPostgres.QueueTest do
 
   import Ecto.Query, only: [dynamic: 2]
 
+  alias Ecto.Adapters.SQL
   alias OffBroadwayPostgres.{Queue, TestRepo}
   alias OffBroadwayPostgres.TestSchemas.Event
 
@@ -107,5 +108,5 @@ defmodule OffBroadwayPostgres.QueueTest do
 
   defp queue(opts \\ []), do: Queue.new(Keyword.merge([repo: TestRepo, schema: Event], opts))
 
-  defp to_sql({op, query}), do: Ecto.Adapters.SQL.to_sql(op, TestRepo, query)
+  defp to_sql({op, query}), do: SQL.to_sql(op, TestRepo, query)
 end

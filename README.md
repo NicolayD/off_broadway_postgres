@@ -1,5 +1,7 @@
 # OffBroadwayPostgres
 
+[![CI](https://github.com/NicolayD/off_broadway_postgres/actions/workflows/ci.yml/badge.svg)](https://github.com/NicolayD/off_broadway_postgres/actions/workflows/ci.yml)
+
 A PostgreSQL connector for [Broadway](https://github.com/dashbitco/broadway).
 
 > **Status:** early development. Hobby project. The API is not stable yet.

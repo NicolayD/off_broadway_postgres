@@ -108,7 +108,7 @@ defmodule OffBroadwayPostgres.Producer do
   use GenStage
   require Logger
 
-  alias OffBroadwayPostgres.{TimestampStrategy, SequentialIdStrategy}
+  alias OffBroadwayPostgres.{SequentialIdStrategy, TimestampStrategy}
 
   @strategies %{
     timestamp: TimestampStrategy,

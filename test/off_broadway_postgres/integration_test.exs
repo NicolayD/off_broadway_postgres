@@ -1,6 +1,9 @@
 defmodule OffBroadwayPostgres.IntegrationTest do
   use ExUnit.Case, async: false
 
+  alias Ecto.Adapters.SQL.Sandbox
+  alias OffBroadwayPostgres.TestRepo
+
   @moduletag capture_log: true
 
   defmodule TestBroadway do
@@ -30,15 +33,14 @@ defmodule OffBroadwayPostgres.IntegrationTest do
   end
 
   setup do
-    :ok = Ecto.Adapters.SQL.Sandbox.checkout(OffBroadwayPostgres.TestRepo)
+    :ok = Sandbox.checkout(TestRepo)
 
     # The Broadway producer polls from its own process, so it has to share
     # this test's sandboxed connection. Shared mode requires async: false.
-    Ecto.Adapters.SQL.Sandbox.mode(OffBroadwayPostgres.TestRepo, {:shared, self()})
+    Sandbox.mode(TestRepo, {:shared, self()})
   end
 
   test "producer fetches and delivers messages from PostgreSQL" do
-    alias OffBroadwayPostgres.TestRepo
     alias OffBroadwayPostgres.TestSchemas.Event
 
     # Insert test events
@@ -87,7 +89,6 @@ defmodule OffBroadwayPostgres.IntegrationTest do
   end
 
   test "producer continues polling for new records" do
-    alias OffBroadwayPostgres.TestRepo
     alias OffBroadwayPostgres.TestSchemas.Event
 
     # Start Broadway with no initial events
