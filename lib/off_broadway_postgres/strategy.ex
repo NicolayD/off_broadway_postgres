@@ -29,5 +29,5 @@ defmodule OffBroadwayPostgres.Strategy do
   """
   @callback terminate(state :: map()) :: :ok
 
-  @optional_callbacks [before_execute: 1, after_execute: 2, handle_notification: 3, terminate: 1]
+  @optional_callbacks [before_execute: 1, after_execute: 2, terminate: 1]
 end
