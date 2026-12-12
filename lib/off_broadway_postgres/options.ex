@@ -3,7 +3,10 @@ defmodule OffBroadwayPostgres.Options do
 
   # Validates and fills in defaults for producer options. Everything
   # downstream (Queue, Producer, Acknowledger) can assume its input passed
-  # through here.
+  # through here. Checks that need the schema (do these columns exist?)
+  # happen in Queue.new/1.
+
+  @dynamic {:or, [{:struct, Ecto.Query.DynamicExpr}, {:in, [nil]}]}
 
   @definition [
     repo: [
@@ -11,30 +14,30 @@ defmodule OffBroadwayPostgres.Options do
       required: true,
       doc: "The `Ecto.Repo` queries run through."
     ],
-    table: [
-      type: :string,
+    schema: [
+      type: {:custom, __MODULE__, :validate_schema, []},
       required: true,
-      doc: ~s|Table to consume from, unquoted, e.g. `"events"`.|
+      doc: "The `Ecto.Schema` for the table to consume from. Rows are loaded as its structs."
     ],
     prefix: [
       type: {:or, [:string, {:in, [nil]}]},
       default: nil,
-      doc: ~s|Optional schema qualifier, e.g. `"public"`.|
+      doc: ~s|Postgres schema to query, e.g. `"billing"`. Defaults to the Ecto schema's prefix.|
     ],
     primary_key: [
-      type: :atom,
-      default: :id,
-      doc: "Primary key column. Used to claim and ack rows."
+      type: {:or, [:atom, {:in, [nil]}]},
+      default: nil,
+      doc: "Primary key field. Defaults to the schema's (single) primary key."
     ],
     order_by: [
-      type: :atom,
-      default: :id,
-      doc: "Column that decides which pending rows are claimed first."
+      type: {:or, [:atom, {:in, [nil]}]},
+      default: nil,
+      doc: "Field that decides which pending rows are claimed first. Defaults to the primary key."
     ],
     lease_column: [
       type: :atom,
       default: :locked_at,
-      doc: "Nullable timestamp column set when a row is claimed."
+      doc: "Nullable timestamp field set when a row is claimed."
     ],
     lease: [
       type: :pos_integer,
@@ -42,24 +45,21 @@ defmodule OffBroadwayPostgres.Options do
       doc: "Milliseconds a claimed row stays invisible before it can be claimed again."
     ],
     pending: [
-      type: {:or, [:string, {:in, [nil]}]},
+      type: @dynamic,
       default: nil,
-      doc: "SQL predicate for an unprocessed row. Inferred from `:on_success` when nil."
+      doc:
+        "`dynamic/2` matching an unprocessed row, e.g. `dynamic([t], is_nil(t.processed_at))`. " <>
+          "Inferred from `:on_success` when nil."
     ],
     filter: [
-      type: {:or, [:string, {:in, [nil]}]},
+      type: @dynamic,
       default: nil,
-      doc: "Extra SQL predicate ANDed into the claim query. Trusted developer input."
-    ],
-    schema: [
-      type: {:or, [:atom, {:in, [nil]}]},
-      default: nil,
-      doc: "Optional `Ecto.Schema` to load rows into. Rows are plain maps when nil."
+      doc: "Extra `dynamic/2` condition ANDed into the claim query."
     ],
     on_success: [
       type: {:custom, __MODULE__, :validate_action, [:on_success]},
-      default: {:update, set: [processed_at: {:fragment, "now()"}]},
-      doc: "`{:update, set: [column: value]}` or `:delete`."
+      default: {:update, set: [processed_at: :now]},
+      doc: "`{:update, set: [field: value]}` or `:delete`. A value of `:now` means `now()`."
     ],
     on_failure: [
       type: {:custom, __MODULE__, :validate_action, [:on_failure]},
@@ -85,6 +85,19 @@ defmodule OffBroadwayPostgres.Options do
   def validate!(opts), do: NimbleOptions.validate!(opts, @definition)
 
   @doc false
+  def validate_schema(schema) when is_atom(schema) do
+    if Code.ensure_loaded?(schema) and function_exported?(schema, :__schema__, 1) do
+      {:ok, schema}
+    else
+      {:error, "expected :schema to be an Ecto schema module, got: #{inspect(schema)}"}
+    end
+  end
+
+  def validate_schema(other) do
+    {:error, "expected :schema to be an Ecto schema module, got: #{inspect(other)}"}
+  end
+
+  @doc false
   def validate_action(:delete, _which), do: {:ok, :delete}
   def validate_action(:expire, :on_failure), do: {:ok, :expire}
 
@@ -92,7 +105,7 @@ defmodule OffBroadwayPostgres.Options do
     if set != [] and Enum.all?(set, &match?({col, _} when is_atom(col), &1)) do
       {:ok, action}
     else
-      {:error, "expected `set:` to be a non-empty keyword list of column => value"}
+      {:error, "expected `set:` to be a non-empty keyword list of field => value"}
     end
   end
 
