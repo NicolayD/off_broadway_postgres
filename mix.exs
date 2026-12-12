@@ -45,6 +45,7 @@ defmodule OffBroadwayPostgres.MixProject do
     [
       {:broadway, "~> 1.2.1"},
       {:nimble_options, "~> 1.1"},
+      {:telemetry, "~> 1.0"},
       {:ex_doc, "~> 0.34", only: [:dev, :docs], runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:ecto, "~> 3.12"},
