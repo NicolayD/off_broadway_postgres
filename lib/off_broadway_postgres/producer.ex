@@ -1,302 +1,134 @@
 defmodule OffBroadwayPostgres.Producer do
   @moduledoc """
-  A GenStage producer that continuously fetches records from PostgreSQL
-  based on the configured strategy.
-
-  This producer is designed to work with Ecto repositories, making it easy
-  to integrate with existing Elixir applications.
-
-  ## Strategies
-
-  - `OffBroadwayPostgres.TimestampStrategy` - Fetch records based on a timestamp column
-  - `OffBroadwayPostgres.SequentialIdStrategy` - Fetch records based on an auto-incrementing ID
-
-  ## Options
-
-  - `:repo` - Required. The Ecto repository module to use for queries.
-  - `:schema` - Required. The Ecto schema module representing the table.
-  - `:query` - Optional. A custom Ecto query to use as the base query.
-  - `:strategy` - Required unless `:strategy_module` is provided. One of:
-      - `:timestamp` - Track records by timestamp column
-      - `:sequential_id` - Track records by auto-incrementing ID
-  - `:strategy_module` - Optional. A custom module that implements
-    `OffBroadwayPostgres.Strategy`.
-  - `:strategy_opts` - Optional. Options specific to the chosen strategy:
-      - For `:timestamp`: `:column` (required), `:initial_value` (optional)
-      - For `:sequential_id`: `:column` (required), `:initial_value` (optional)
-  - `:batch_size` - Optional. Number of records to fetch per query (default: 100).
-  - `:poll_interval` - Optional. Milliseconds between polls (default: 1000).
-
-  ## Example
-
-  ```elixir
-  defmodule MyApp.EventConsumer do
-    use Broadway
-
-    def start_link(_opts) do
-      Broadway.start_link(__MODULE__,
-        name: __MODULE__,
-        producer: [
-          module: {
-            OffBroadwayPostgres.Producer,
-            [
-              repo: MyApp.Repo,
-              schema: MyApp.Event,
-              strategy: :timestamp,
-              strategy_opts: [
-                column: :inserted_at,
-                initial_value: ~U[2024-01-01 00:00:00Z]
-              ],
-              batch_size: 500,
-              poll_interval: 5000
-            ]
-          },
-          transformer: {__MODULE__, :transform, []},
-          concurrency: 1
-        ],
-        processors: [
-          default: [concurrency: 10]
-        ]
-      )
-    end
-
-    @impl true
-    def handle_message(_, message, _) do
-      event = message.data
-      # Process your event here
-      IO.inspect(event, label: "Processing event")
-      message
-    end
-
-    def transform(event, _opts) do
-      %Broadway.Message{
-        data: event,
-        acknowledger: {Broadway.NoopAcknowledger, nil, nil}
-      }
-    end
-  end
-  ```
-
-  ## Using with Custom Queries
-
-  You can provide a custom Ecto query as the base:
-
-  ```elixir
-  import Ecto.Query
-
-  base_query =
-    from e in MyApp.Event,
-    where: e.status == "pending",
-    preload: [:user, :metadata]
-
-  Broadway.start_link(MyApp.EventConsumer,
-    producer: [
-      module: {
-        OffBroadwayPostgres.Producer,
-        [
-          repo: MyApp.Repo,
-          schema: MyApp.Event,
-          query: base_query,
-          strategy: :timestamp,
-          strategy_opts: [column: :inserted_at]
-        ]
-      }
-    ]
-  )
-  ```
+  TODO
   """
   use GenStage
+
+  @behaviour Broadway.Producer
+
+  alias OffBroadwayPostgres.{Acknowledger, Options, Queue}
   require Logger
 
-  alias OffBroadwayPostgres.{SequentialIdStrategy, TimestampStrategy}
+  @impl Broadway.Producer
+  def prepare_for_start(_module, broadway_opts) do
+    {producer_module, opts} = broadway_opts[:producer][:module]
 
-  @strategies %{
-    timestamp: TimestampStrategy,
-    sequential_id: SequentialIdStrategy
-  }
+    opts = Options.validate!(opts)
+    queue = Queue.new(opts)
+    ack_ref = Acknowledger.store(broadway_opts[:name], opts[:repo], queue)
 
-  @default_batch_size 100
-  @default_poll_interval 1000
-
-  @doc """
-  Starts the PostgreSQL producer.
-  """
-  def start_link(opts) do
-    GenStage.start_link(__MODULE__, opts)
+    opts = Keyword.merge(opts, queue: queue, ack_ref: ack_ref)
+    {[], put_in(broadway_opts, [:producer, :module], {producer_module, opts})}
   end
 
   @impl true
   def init(opts) do
-    # Validate required options
-    validate_opts!(opts)
+    repo = Keyword.fetch!(opts, :repo)
+    ensure_repo_started!(repo)
 
-    # Get the strategy module
-    strategy_mod =
-      case Keyword.get(opts, :strategy_module) do
-        nil ->
-          strategy = Keyword.fetch!(opts, :strategy)
-
-          Map.get(@strategies, strategy) ||
-            raise ArgumentError, "Unknown strategy: #{inspect(strategy)}"
-
-        mod ->
-          mod
-      end
-
-    # Build initial state
     state = %{
-      repo: Keyword.fetch!(opts, :repo),
-      schema: Keyword.fetch!(opts, :schema),
-      query: Keyword.get(opts, :query),
-      strategy_module: strategy_mod,
-      strategy_opts: Keyword.get(opts, :strategy_opts, []),
-      batch_size: Keyword.get(opts, :batch_size, @default_batch_size),
-      poll_interval: Keyword.get(opts, :poll_interval, @default_poll_interval),
+      repo: repo,
+      queue: Keyword.fetch!(opts, :queue),
+      ack_ref: Keyword.fetch!(opts, :ack_ref),
+      batch_size: Keyword.fetch!(opts, :batch_size),
+      poll_interval: Keyword.fetch!(opts, :poll_interval),
       demand: 0,
-      timer: nil
+      timer: nil,
+      draining: false
     }
-
-    # Ensure repo is started
-    ensure_repo_started!(state.repo)
-
-    # Initialize strategy
-    state =
-      if function_exported?(strategy_mod, :init, 1) do
-        strategy_mod.init(state)
-      else
-        state
-      end
-
-    # Start polling timer
-    state = maybe_start_timer(state)
 
     {:producer, state}
   end
 
   @impl true
-  def handle_demand(demand, state) when demand > 0 do
-    # Add demand to state
-    state = %{state | demand: state.demand + demand}
-
-    # Try to fulfill demand immediately
-    {state, messages} = fetch_messages(state)
-
-    {:noreply, messages, state}
-  end
-
-  def handle_demand(_demand, state) do
-    {:noreply, [], state}
+  def handle_demand(incoming, state) do
+    claim(%{state | demand: state.demand + incoming})
   end
 
   @impl true
-  def handle_info(:poll, state) do
-    # Only fetch if there's demand
-    {state, messages} =
-      if state.demand > 0 do
-        fetch_messages(state)
-      else
-        {state, []}
-      end
-
-    # Restart timer
-    state = maybe_start_timer(state)
-
-    {:noreply, messages, state}
+  def prepare_for_draining(state) do
+    {:noreply, [], %{cancel_timer(state) | draining: true}}
   end
 
-  def handle_info(msg, state) do
-    Logger.debug("Unhandled message: #{inspect(msg)}")
-    {:noreply, [], state}
-  end
+  @impl true
+  def handle_info({:poll, token}, %{timer: {_, token}} = state), do: claim(%{state | timer: nil})
+
+  def handle_info({:poll, _stale_token}, state), do: {:noreply, [], state}
 
   @impl true
   def terminate(_reason, state) do
-    # Cancel timer if exists
-    if state.timer do
-      Process.cancel_timer(state.timer)
-    end
-
-    # Let strategy clean up
-    mod = state.strategy_module
-
-    if function_exported?(mod, :terminate, 1) do
-      mod.terminate(state)
-    end
-
+    cancel_timer(state)
     :ok
   end
 
-  # Private functions
+  defp fetch(state, limit) do
+    {:update_all, query} = Queue.claim(state.queue, limit)
 
-  defp validate_opts!(opts) do
-    unless Keyword.has_key?(opts, :repo) do
-      raise ArgumentError, ":repo option is required"
-    end
+    meta = %{repo: state.repo, schema: state.queue.schema, limit: limit}
 
-    unless Keyword.has_key?(opts, :schema) or Keyword.has_key?(opts, :query) do
-      raise ArgumentError, "either :schema or :query option is required"
-    end
+    rows =
+      :telemetry.span([:off_broadway_postgres, :claim], meta, fn ->
+        {count, rows} = state.repo.update_all(query, [])
+        {rows, Map.put(meta, :count, count)}
+      end)
 
-    unless Keyword.has_key?(opts, :strategy) or Keyword.has_key?(opts, :strategy_module) do
-      raise ArgumentError, "either :strategy or :strategy_module option is required"
-    end
+    Enum.map(rows, &message(&1, state))
+  rescue
+    error ->
+      log_msg =
+        "OffBroadwayPostgres failed to claim #{inspect(state.queue.schema)} rows; " <>
+          "retrying in #{state.poll_interval} ms\n" <>
+          Exception.format(:error, error, __STACKTRACE__)
+
+      Logger.error(log_msg)
+
+      []
+  end
+
+  defp claim(%{draining: true} = state), do: {:noreply, [], state}
+  defp claim(%{demand: 0} = state), do: {:noreply, [], state}
+
+  defp claim(state) do
+    limit = min(state.demand, state.batch_size)
+    messages = fetch(state, limit)
+    state = %{state | demand: state.demand - length(messages)}
+
+    {:noreply, messages, schedule_next(state, length(messages) == limit)}
+  end
+
+  defp schedule_next(%{demand: 0} = state, _full), do: cancel_timer(state)
+  defp schedule_next(state, true), do: schedule(state, 0)
+  defp schedule_next(state, false), do: schedule(state, state.poll_interval)
+
+  defp schedule(state, delay) do
+    state = cancel_timer(state)
+    token = make_ref()
+    ref = Process.send_after(self(), {:poll, token}, delay)
+    %{state | timer: {ref, token}}
+  end
+
+  defp cancel_timer(%{timer: nil} = state), do: state
+
+  defp cancel_timer(%{timer: {ref, _token}} = state) do
+    Process.cancel_timer(ref)
+    %{state | timer: nil}
+  end
+
+  defp message(row, state) do
+    %Broadway.Message{
+      data: row,
+      metadata: %{schema: state.queue.schema},
+      acknowledger: {Acknowledger, state.ack_ref, Map.fetch!(row, state.queue.primary_key)}
+    }
   end
 
   defp ensure_repo_started!(repo) do
     if repo not in Ecto.Repo.all_running() do
       raise ArgumentError, """
       Repository #{inspect(repo)} is not started.
-      Please ensure your repo is started before starting the Broadway producer.
+      Please ensure your repo is started before starting the Broadway
+      producer.
       """
     end
-
-    :ok
-  end
-
-  defp maybe_start_timer(state) do
-    timer = Process.send_after(self(), :poll, state.poll_interval)
-    %{state | timer: timer}
-  end
-
-  defp fetch_messages(state) do
-    mod = state.strategy_module
-
-    # Let strategy prepare the state
-    state =
-      if function_exported?(mod, :before_execute, 1) do
-        mod.before_execute(state)
-      else
-        state
-      end
-
-    # Execute the query
-    {state, records} = mod.execute(state)
-
-    # Transform records to Broadway messages
-    messages = Enum.map(records, &build_message(&1, state))
-
-    # Update demand
-    state = %{state | demand: max(0, state.demand - length(messages))}
-
-    # Let strategy do post-processing
-    state =
-      if function_exported?(mod, :after_execute, 2) do
-        mod.after_execute(state, records)
-      else
-        state
-      end
-
-    {state, messages}
-  end
-
-  defp build_message(record, state) do
-    %Broadway.Message{
-      data: record,
-      acknowledger: {Broadway.NoopAcknowledger, nil, nil},
-      metadata: %{
-        schema: state.schema,
-        timestamp: DateTime.utc_now()
-      }
-    }
   end
 end
