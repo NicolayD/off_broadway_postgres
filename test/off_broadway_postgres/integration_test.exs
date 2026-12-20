@@ -61,11 +61,6 @@ defmodule OffBroadwayPostgres.IntegrationTest do
           producer_opts: [
             repo: TestRepo,
             schema: Event,
-            strategy: :timestamp,
-            strategy_opts: [
-              column: :inserted_at,
-              initial_value: DateTime.add(DateTime.utc_now(), -2, :minute)
-            ],
             batch_size: 10,
             poll_interval: 100
           ],
@@ -99,11 +94,6 @@ defmodule OffBroadwayPostgres.IntegrationTest do
           producer_opts: [
             repo: TestRepo,
             schema: Event,
-            strategy: :timestamp,
-            strategy_opts: [
-              column: :inserted_at,
-              initial_value: DateTime.utc_now()
-            ],
             batch_size: 10,
             poll_interval: 50
           ],
